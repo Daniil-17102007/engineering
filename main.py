@@ -2,6 +2,7 @@
 
 from fastapi import FastAPI
 from src.api.order_router import router as order_router
+from src.api.routers.catalog import router as catalog_router
 
 app = FastAPI(
     title="Food Delivery App API",
@@ -11,6 +12,7 @@ app = FastAPI(
 
 # Подключаем роутеры
 app.include_router(order_router)
+app.include_router(catalog_router)
 
 @app.get("/", tags=["Корень"])
 def read_root():
