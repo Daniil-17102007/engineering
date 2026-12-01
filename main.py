@@ -3,6 +3,13 @@
 from fastapi import FastAPI
 from src.api.order_router import router as order_router
 from src.api.routers.catalog import router as catalog_router
+from src.api.routers.auth import router as auth_router
+from src.api.routers.cart import router as cart_router
+from src.api.routers.profile import router as profile_router
+
+app.include_router(auth_router)
+app.include_router(cart_router)
+app.include_router(profile_router)
 
 app = FastAPI(
     title="Food Delivery App API",

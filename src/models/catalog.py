@@ -59,3 +59,5 @@ class Dish(Base):
     rating: Mapped[Decimal] = mapped_column(Numeric(3, 2))
     restaurant: Mapped[Restaurant] = relationship(back_populates="dishes")
     category: Mapped[Category] = relationship(back_populates="dishes")
+    order_items: Mapped[list[OrderItem]] = relationship(back_populates="dish")
+    orders: Mapped[list[Order]] = relationship(secondary="order_items", viewonly=True)
