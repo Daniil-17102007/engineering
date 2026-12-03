@@ -18,4 +18,4 @@ def create_order(order_data: OrderCreateRequest):
 
 @app.get("/")
 def read_root():
-    return {"message": "Работает!"}
+    return {"message": "Добро пожаловать!"}
