@@ -1,15 +1,21 @@
-"""Точка входа в приложение Food Delivery App.
+from fastapi import FastAPI
+from pydantic import BaseModel
 
-Запускает интерактивный CLI для работы с системой онлайн-заказа еды.
-"""
+app = FastAPI(title="Food Delivery App API")
 
-from src.cli import FoodDeliveryCLI
+class OrderCreateRequest(BaseModel):
+    address_id: int
 
+class OrderResponse(BaseModel):
+    id: int
+    status: str
+    total_price: float
+    address_id: int
 
-def main() -> None:
-    """Запустить приложение в режиме командной строки."""
-    FoodDeliveryCLI().run()
+@app.post("/orders/", response_model=OrderResponse)
+def create_order(order_data: OrderCreateRequest):
+    return OrderResponse(id=1, status="Создан", total_price=1500.0, address_id=order_data.address_id)
 
-
-if __name__ == "__main__":
-    main()
+@app.get("/")
+def read_root():
+    return {"message": "Работает!"}
