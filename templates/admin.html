@@ -54,13 +54,35 @@
                 select.innerHTML = '<option value="">Выберите ресторан</option>';
                 const list = document.getElementById('admin-list');
                 list.innerHTML = '';
+                
                 data.restaurants.forEach(r => {
                     select.innerHTML += `<option value="${r.id}">${r.name}</option>`;
+                    
                     let dishesHtml = '';
                     data.dishes.filter(d => d.restaurant_id === r.id).forEach(d => {
-                        dishesHtml += `<div class="row" style="padding-left: 20px;"><span>🍔 ${d.name} (${d.price} ₽)</span><div><button class="btn-edit" onclick="editDish(${d.id}, '${d.name}', ${d.price}, '${d.description || ''}')">✎</button><button class="btn-del" onclick="deleteDish(${d.id})">✕</button></div></div>`;
+                        dishesHtml += `
+                            <div class="row" style="padding-left: 20px;">
+                                <span>🍔 ${d.name} (${d.price} ₽)</span>
+                                <div>
+                                    <button class="btn-edit" onclick="editDish(${d.id}, '${d.name}', ${d.price}, '${d.description || ''}')">✎</button>
+                                    <button class="btn-del" onclick="deleteDish(${d.id})">✕</button>
+                                </div>
+                            </div>
+                        `;
                     });
-                    list.innerHTML += `<div style="margin-bottom: 15px;"><div class="row" style="background: #f1f1f1; padding: 10px;"><span><b>🏢 ${r.name}</b> (${r.cuisine})</span></div>${dishesHtml || '<div class="row" style="padding-left:20px; color:gray;">Нет блюд</div>'}</div>`;
+
+                    list.innerHTML += `
+                        <div style="margin-bottom: 15px; border: 1px solid #ddd; border-radius: 5px;">
+                            <div class="row" style="background: #f1f1f1; padding: 10px;">
+                                <span><b>🏢 ${r.name}</b> (${r.cuisine})</span>
+                                <div>
+                                    <button class="btn-edit" onclick="editRestaurant(${r.id}, '${r.name}', '${r.cuisine}', ${r.rating})">✎</button>
+                                    <button class="btn-del" onclick="deleteRestaurant(${r.id})">Удалить ресторан</button>
+                                </div>
+                            </div>
+                            ${dishesHtml || '<div class="row" style="padding-left:20px; color:gray;">Нет блюд</div>'}
+                        </div>
+                    `;
                 });
             });
         }
@@ -82,12 +104,32 @@
             });
         }
 
+        function editRestaurant(id, oldName, oldCuisine, oldRating) {
+            const name = prompt('Название:', oldName);
+            const cuisine = prompt('Кухня:', oldCuisine);
+            const rating = prompt('Рейтинг:', oldRating);
+            if (name && cuisine && rating) {
+                fetch(`/admin/restaurants/${id}`, { method: 'PUT', headers: authHeaders, body: JSON.stringify({name, cuisine, rating: parseFloat(rating)}) })
+                    .then(() => location.reload());
+            }
+        }
+
         function editDish(id, oldName, oldPrice, oldDesc) {
             const name = prompt('Название блюда:', oldName);
             const price = prompt('Цена:', oldPrice);
             const desc = prompt('Описание:', oldDesc);
             const restId = prompt('ID Ресторана (не меняйте, если не нужно):', 1);
             if (name && price) fetch(`/admin/dishes/${id}`, { method: 'PUT', headers: authHeaders, body: JSON.stringify({restaurant_id: parseInt(restId), name, price: parseFloat(price), description: desc}) }).then(() => location.reload());
+        }
+
+        function deleteRestaurant(id) {
+            if (confirm('Вы уверены, что хотите удалить ресторан и ВСЕ его блюда?')) {
+                fetch(`/admin/restaurants/${id}`, { method: 'DELETE', headers: authHeaders })
+                    .then(res => {
+                        if (res.ok) { alert('Ресторан удален!'); loadAdminData(); }
+                        else { alert('Ошибка при удалении'); }
+                    });
+            }
         }
 
         function deleteDish(id) {

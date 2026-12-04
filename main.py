@@ -1,12 +1,15 @@
 from fastapi import FastAPI, HTTPException, Depends, Request, status, Form
 from fastapi.templating import Jinja2Templates
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel
 from sqlalchemy import create_engine, Column, Integer, String, Float, ForeignKey, DateTime
 from sqlalchemy.orm import declarative_base, sessionmaker, Session, relationship
 from datetime import datetime
 from passlib.context import CryptContext
+
+# Импорт твоих новых DTO
+from src.dtos.auth_dtos import UserRegisterRequest, UserLoginRequest, UserResponse
 
 # --- 1. База Данных ---
 SQLALCHEMY_DATABASE_URL = "sqlite:///./food_delivery.db"
@@ -91,10 +94,30 @@ class RestaurantCreateRequest(BaseModel):
 class DishCreateRequest(BaseModel):
     restaurant_id: int; name: str; price: float; description: str | None = None
 
-# --- 3. Настройка FastAPI ---
-app = FastAPI(title="Food Delivery App", version="1.0.0")
+# --- 3. Настройка FastAPI и Теги ---
+tags_metadata = [
+    {"name": "Авторизация", "description": "Вход и регистрация пользователей"},
+    {"name": "Каталог", "description": "Рестораны и блюда"},
+    {"name": "Корзина", "description": "Управление корзиной"},
+    {"name": "Заказы", "description": "Оформление и история заказов"},
+    {"name": "Админ", "description": "Управление ресторанами, блюдами и заказами"},
+]
+
+app = FastAPI(
+    title="Food Delivery App", 
+    version="1.0.0",
+    openapi_tags=tags_metadata
+)
 templates = Jinja2Templates(directory="templates")
 security = HTTPBasic()
+
+# Глобальный обработчик ошибок
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    return JSONResponse(
+        status_code=400 if isinstance(exc, HTTPException) else 500,
+        content={"detail": str(exc) if isinstance(exc, HTTPException) else "Внутренняя ошибка сервера"},
+    )
 
 def get_db():
     db = SessionLocal()
@@ -183,10 +206,30 @@ def create_restaurant(data: RestaurantCreateRequest, db: Session = Depends(get_d
     new_r = DBRestaurant(name=data.name, cuisine=data.cuisine, rating=data.rating)
     db.add(new_r); db.commit(); db.refresh(new_r); return new_r
 
+@app.put("/admin/restaurants/{restaurant_id}", tags=["Админ"], dependencies=[Depends(verify_admin)])
+def update_restaurant(restaurant_id: int, data: RestaurantCreateRequest, db: Session = Depends(get_db)):
+    r = db.query(DBRestaurant).get(restaurant_id)
+    if not r: raise HTTPException(404)
+    r.name = data.name; r.cuisine = data.cuisine; r.rating = data.rating
+    db.commit(); return r
+
+@app.delete("/admin/restaurants/{restaurant_id}", tags=["Админ"], dependencies=[Depends(verify_admin)])
+def delete_restaurant(restaurant_id: int, db: Session = Depends(get_db)):
+    db.query(DBDish).filter(DBDish.restaurant_id == restaurant_id).delete()
+    db.query(DBRestaurant).filter(DBRestaurant.id == restaurant_id).delete()
+    db.commit(); return {"message": "OK"}
+
 @app.post("/admin/dishes/", tags=["Админ"], dependencies=[Depends(verify_admin)])
 def create_dish(data: DishCreateRequest, db: Session = Depends(get_db)):
     new_d = DBDish(restaurant_id=data.restaurant_id, name=data.name, price=data.price, description=data.description)
     db.add(new_d); db.commit(); db.refresh(new_d); return new_d
+
+@app.put("/admin/dishes/{dish_id}", tags=["Админ"], dependencies=[Depends(verify_admin)])
+def update_dish(dish_id: int, data: DishCreateRequest, db: Session = Depends(get_db)):
+    d = db.query(DBDish).get(dish_id)
+    if not d: raise HTTPException(404)
+    d.name = data.name; d.price = data.price; d.description = data.description; d.restaurant_id = data.restaurant_id
+    db.commit(); return d
 
 @app.delete("/admin/dishes/{dish_id}", tags=["Админ"], dependencies=[Depends(verify_admin)])
 def delete_dish(dish_id: int, db: Session = Depends(get_db)):
@@ -194,15 +237,15 @@ def delete_dish(dish_id: int, db: Session = Depends(get_db)):
     db.query(DBDish).filter(DBDish.id == dish_id).delete()
     db.commit(); return {"message": "OK"}
 
+@app.get("/admin/all-data", tags=["Админ"], dependencies=[Depends(verify_admin)])
+def get_all_data(db: Session = Depends(get_db)):
+    return {"restaurants": db.query(DBRestaurant).all(), "dishes": db.query(DBDish).all()}
+
 @app.put("/admin/orders/{order_id}/status", tags=["Админ"], dependencies=[Depends(verify_admin)])
 def update_order_status(order_id: int, new_status: str, db: Session = Depends(get_db)):
     order = db.query(DBOrder).get(order_id)
     if order: order.status = new_status; db.commit()
     return {"message": "OK"}
-
-@app.get("/admin/all-data", tags=["Админ"], dependencies=[Depends(verify_admin)])
-def get_all_data(db: Session = Depends(get_db)):
-    return {"restaurants": db.query(DBRestaurant).all(), "dishes": db.query(DBDish).all()}
 
 @app.get("/admin/all-orders", tags=["Админ"], dependencies=[Depends(verify_admin)])
 def get_all_orders(db: Session = Depends(get_db)):
@@ -210,17 +253,21 @@ def get_all_orders(db: Session = Depends(get_db)):
     return [{"id": o.id, "status": o.status, "total_price": o.total_price, "address": o.address_text, "created_at": o.created_at.strftime("%d.%m.%Y %H:%M"), "items": [{"name": i.dish_name, "quantity": i.quantity} for i in o.items]} for o in orders]
 
 # --- 7. Авторизация ---
-@app.post("/auth/register", tags=["Авторизация"])
+@app.post("/auth/register", tags=["Авторизация"], summary="Регистрация пользователя", responses={400: {"description": "Пользователь уже существует"}})
 def register(username: str = Form(...), password: str = Form(...), db: Session = Depends(get_db)):
-    if db.query(DBUser).filter(DBUser.username == username).first(): raise HTTPException(400, "Пользователь уже существует")
+    """Создает нового пользователя. Если логин занят — возвращает ошибку 400."""
+    if db.query(DBUser).filter(DBUser.username == username).first(): 
+        raise HTTPException(400, "Пользователь уже существует")
     user = DBUser(username=username, password_hash=pwd_context.hash(password))
     db.add(user); db.commit(); db.refresh(user)
     return RedirectResponse(url="/login-page", status_code=303)
 
-@app.post("/auth/login", tags=["Авторизация"])
+@app.post("/auth/login", tags=["Авторизация"], summary="Вход в систему", responses={400: {"description": "Неверный логин или пароль"}})
 def login(username: str = Form(...), password: str = Form(...), db: Session = Depends(get_db)):
+    """Проверяет логин и пароль, выдает cookie для сессии."""
     user = db.query(DBUser).filter(DBUser.username == username).first()
-    if not user or not pwd_context.verify(password, user.password_hash): raise HTTPException(400, "Неверный логин или пароль")
+    if not user or not pwd_context.verify(password, user.password_hash): 
+        raise HTTPException(400, "Неверный логин или пароль")
     response = RedirectResponse(url="/", status_code=303)
     response.set_cookie(key="user_id", value=str(user.id), httponly=True)
     return response
@@ -231,7 +278,7 @@ def logout():
     response.delete_cookie("user_id")
     return response
 
-@app.post("/profile/add-address", tags=["Профиль"])
+@app.post("/profile/add-address", tags=["Авторизация"])
 def add_address(title: str = Form(...), full_address: str = Form(...), request: Request = None, db: Session = Depends(get_db)):
     user = get_current_user(request, db)
     if not user: raise HTTPException(401)
