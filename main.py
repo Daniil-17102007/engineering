@@ -17,6 +17,13 @@ from src.dtos.catalog_dtos import (
     RestaurantCreateRequest,
     RestaurantResponse,
 )
+from src.dtos.order_dtos import (
+    CartItemResponse,
+    OrderCreateRequest,
+    OrderResponse,
+    OrderSummaryResponse,
+)
+
 
 # --- 1. База Данных ---
 SQLALCHEMY_DATABASE_URL = "sqlite:///./food_delivery.db"
@@ -83,9 +90,6 @@ class DBCartItem(Base):
 
 Base.metadata.create_all(bind=engine)
 
-# --- 2. Схемы Pydantic ---
-class OrderCreateRequest(BaseModel):
-    address_text: str
 
 # --- 3. Настройка FastAPI и Теги ---
 tags_metadata = [
@@ -152,62 +156,155 @@ def get_menu(restaurant_id: int, db: Session = Depends(get_db)):
     return db.query(DBDish).filter(DBDish.restaurant_id == restaurant_id).all()
 
 # --- 5. API Корзины и Заказов ---
-@app.post("/cart/add/{dish_id}", tags=["Корзина"])
-def add_to_cart(dish_id: int, request: Request, db: Session = Depends(get_db)):
-    user = get_current_user(request, db)
-    if not user: raise HTTPException(401, "Войдите в аккаунт")
-    item = db.query(DBCartItem).filter(DBCartItem.dish_id == dish_id, DBCartItem.user_id == user.id).first()
-    if item: item.quantity += 1
-    else: db.add(DBCartItem(dish_id=dish_id, user_id=user.id, quantity=1))
-    db.commit(); return {"message": "OK"}
+ORDER_CART_RESPONSES = {
+    400: {"description": "Корзина пуста"},
+    404: {"description": "Не найдено"},
+}
 
-@app.get("/cart/", tags=["Корзина"])
-def get_cart(request: Request, db: Session = Depends(get_db)):
+
+@app.post(
+    "/cart/add/{dish_id}",
+    tags=["Корзина"],
+    summary="Добавить блюдо в корзину",
+    responses=ORDER_CART_RESPONSES,
+)
+def add_to_cart(dish_id: int, request: Request, db: Session = Depends(get_db)):
+    """Добавляет выбранное блюдо в корзину текущего пользователя."""
     user = get_current_user(request, db)
-    if not user: return []
+    if not user:
+        raise HTTPException(401, "Войдите в аккаунт")
+    item = (
+        db.query(DBCartItem)
+        .filter(DBCartItem.dish_id == dish_id, DBCartItem.user_id == user.id)
+        .first()
+    )
+    if item:
+        item.quantity += 1
+    else:
+        db.add(DBCartItem(dish_id=dish_id, user_id=user.id, quantity=1))
+    db.commit()
+    return {"message": "OK"}
+
+
+@app.get(
+    "/cart/",
+    response_model=list[CartItemResponse],
+    tags=["Корзина"],
+    summary="Получить корзину",
+    responses=ORDER_CART_RESPONSES,
+)
+def get_cart(request: Request, db: Session = Depends(get_db)):
+    """Возвращает позиции в корзине пользователя и подсчитанную стоимость."""
+    user = get_current_user(request, db)
+    if not user:
+        return []
     items = db.query(DBCartItem).filter(DBCartItem.user_id == user.id).all()
     result = []
     for i in items:
         dish = db.query(DBDish).get(i.dish_id)
-        if dish: result.append({"id": i.id, "dish_name": dish.name, "price": dish.price, "quantity": i.quantity, "total": dish.price * i.quantity})
+        if dish:
+            result.append(
+                {
+                    "id": i.id,
+                    "dish_name": dish.name,
+                    "price": dish.price,
+                    "quantity": i.quantity,
+                    "total": dish.price * i.quantity,
+                }
+            )
     return result
 
-@app.post("/cart/update/{item_id}", tags=["Корзина"])
+
+@app.post(
+    "/cart/update/{item_id}",
+    tags=["Корзина"],
+    summary="Изменить количество в корзине",
+    responses=ORDER_CART_RESPONSES,
+)
 def update_cart(item_id: int, quantity: int, request: Request, db: Session = Depends(get_db)):
+    """Обновляет количество позиции в корзине либо удаляет её при quantity <= 0."""
     user = get_current_user(request, db)
-    if not user: raise HTTPException(401)
-    item = db.query(DBCartItem).filter(DBCartItem.id == item_id, DBCartItem.user_id == user.id).first()
+    if not user:
+        raise HTTPException(401)
+    item = (
+        db.query(DBCartItem)
+        .filter(DBCartItem.id == item_id, DBCartItem.user_id == user.id)
+        .first()
+    )
     if item:
-        if quantity <= 0: db.delete(item)
-        else: item.quantity = quantity
+        if quantity <= 0:
+            db.delete(item)
+        else:
+            item.quantity = quantity
         db.commit()
     return {"message": "OK"}
 
-@app.post("/orders/", tags=["Заказы"])
+
+@app.post(
+    "/orders/",
+    response_model=OrderSummaryResponse,
+    tags=["Заказы"],
+    summary="Оформить заказ",
+    responses=ORDER_CART_RESPONSES,
+)
 def create_order(order: OrderCreateRequest, request: Request, db: Session = Depends(get_db)):
+    """Создает заказ из корзины пользователя и очищает корзину."""
     user = get_current_user(request, db)
-    if not user: raise HTTPException(401, "Войдите в аккаунт")
+    if not user:
+        raise HTTPException(401, "Войдите в аккаунт")
     cart_items = db.query(DBCartItem).filter(DBCartItem.user_id == user.id).all()
-    if not cart_items: raise HTTPException(400, "Корзина пуста")
+    if not cart_items:
+        raise HTTPException(400, "Корзина пуста")
     total = 0
     order_items = []
     for ci in cart_items:
         dish = db.query(DBDish).get(ci.dish_id)
         total += dish.price * ci.quantity
-        order_items.append(DBOrderItem(dish_name=dish.name, quantity=ci.quantity, price=dish.price))
-    new_order = DBOrder(user_id=user.id, address_text=order.address_text, total_price=total, items=order_items)
+        order_items.append(
+            DBOrderItem(dish_name=dish.name, quantity=ci.quantity, price=dish.price)
+        )
+    new_order = DBOrder(
+        user_id=user.id,
+        address_text=order.address_text,
+        total_price=total,
+        items=order_items,
+    )
     db.add(new_order)
     db.query(DBCartItem).filter(DBCartItem.user_id == user.id).delete()
-    db.commit(); db.refresh(new_order)
+    db.commit()
+    db.refresh(new_order)
     return {"id": new_order.id}
 
-@app.get("/orders/", tags=["Заказы"])
-def get_orders(request: Request, db: Session = Depends(get_db)):
-    user = get_current_user(request, db)
-    if not user: return []
-    orders = db.query(DBOrder).filter(DBOrder.user_id == user.id).order_by(DBOrder.id.desc()).all()
-    return [{"id": o.id, "status": o.status, "total_price": o.total_price, "address": o.address_text, "created_at": o.created_at.strftime("%d.%m.%Y %H:%M"), "items": [{"name": i.dish_name, "quantity": i.quantity} for i in o.items]} for o in orders]
 
+@app.get(
+    "/orders/",
+    response_model=list[OrderResponse],
+    tags=["Заказы"],
+    summary="История заказов",
+    responses=ORDER_CART_RESPONSES,
+)
+def get_orders(request: Request, db: Session = Depends(get_db)):
+    """Возвращает список заказов текущего пользователя."""
+    user = get_current_user(request, db)
+    if not user:
+        return []
+    orders = (
+        db.query(DBOrder)
+        .filter(DBOrder.user_id == user.id)
+        .order_by(DBOrder.id.desc())
+        .all()
+    )
+    return [
+        {
+            "id": o.id,
+            "status": o.status,
+            "total_price": o.total_price,
+            "address": o.address_text,
+            "created_at": o.created_at.strftime("%d.%m.%Y %H:%M"),
+            "items": [{"name": i.dish_name, "quantity": i.quantity} for i in o.items],
+        }
+        for o in orders
+    ]
 # --- 6. Админка ---
 @app.post(
     "/admin/restaurants/", response_model=RestaurantResponse, tags=["Админ"], dependencies=[Depends(verify_admin)],
