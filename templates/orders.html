@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>Мои заказы</title>
+    <style>
+        body { font-family: Arial, sans-serif; padding: 20px; background: #f8f9fa; }
+        .card { background: white; padding: 15px; margin-bottom: 10px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); border-left: 5px solid #28a745; }
+        .back { display: inline-block; margin-bottom: 20px; color: #007bff; text-decoration: none; }
+        .status { color: #007bff; font-weight: bold; }
+    </style>
+</head>
+<body>
+    <a href="/" class="back">← На главную</a>
+    <h1>Мои заказы</h1>
+    <div id="orders"></div>
+    <script>
+        fetch('/orders/').then(r => r.json()).then(data => {
+            const c = document.getElementById('orders');
+            if (data.length === 0) c.innerHTML = '<p>У вас пока нет заказов.</p>';
+            data.forEach(o => {
+                c.innerHTML += `<div class="card"><h3>Заказ #${o.id} (${o.created_at})</h3><p class="status">Статус: ${o.status}</p><p>Адрес: ${o.address}</p><p>Сумма: <b>${o.total_price} ₽</b></p></div>`;
+            });
+        });
+    </script>
+</body>
+</html>

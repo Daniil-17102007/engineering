@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>Меню ресторана</title>
+    <style>
+        body { font-family: Arial, sans-serif; padding: 20px; background: #f8f9fa; }
+        .card { background: white; padding: 15px; margin-bottom: 10px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); display: flex; justify-content: space-between; align-items: center; }
+        .back { display: inline-block; margin-bottom: 20px; color: #007bff; text-decoration: none; }
+    </style>
+</head>
+<body>
+    <a href="/" class="back">← На главную</a>
+    <h1>Меню ресторана</h1>
+    <div id="dishes"></div>
+    <script>
+        const restId = window.location.pathname.split('/')[2];
+        fetch(`/restaurants/${restId}/menu`).then(r => r.json()).then(data => {
+            const container = document.getElementById('dishes');
+            data.forEach(d => {
+                container.innerHTML += `<div class="card"><div><h3>${d.name}</h3><p>${d.description || ''}</p><b>${d.price} ₽</b></div><button onclick="addToCart(${d.id})" style="background:#28a745; color:white; border:none; padding:10px 15px; border-radius:4px; cursor:pointer;">В корзину</button></div>`;
+            });
+        });
+        function addToCart(id) {
+            fetch(`/cart/add/${id}`, {method:'POST'}).then(res => {
+                if (res.status === 401) alert('Сначала войдите в аккаунт!');
+                else alert('Блюдо добавлено в корзину!');
+            });
+        }
+    </script>
+</body>
+</html>

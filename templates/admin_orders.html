@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>Управление заказами</title>
+    <style>
+        body { font-family: Arial, sans-serif; padding: 20px; background-color: #f8f9fa; }
+        .order-card { background: white; padding: 15px; margin-bottom: 15px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
+        select { padding: 8px; margin-top: 10px; width: 100%; max-width: 300px; border-radius: 4px; border: 1px solid #ccc; }
+        .back-btn { display: inline-block; margin-bottom: 20px; color: #007bff; text-decoration: none; font-size: 16px; }
+    </style>
+</head>
+<body>
+    <a href="/admin" class="back-btn">← Назад в админку</a>
+    <h1>Управление заказами</h1>
+    <div id="orders"></div>
+    <script>
+        const authHeaders = { 'Authorization': 'Basic ' + btoa('admin:12345'), 'Content-Type': 'application/json' };
+        function loadOrders() {
+            fetch('/admin/all-orders', {headers: authHeaders}).then(res => res.json()).then(data => {
+                const container = document.getElementById('orders');
+                container.innerHTML = '';
+                if (data.length === 0) container.innerHTML = '<p>Заказов пока нет.</p>';
+                data.forEach(o => {
+                    container.innerHTML += `<div class="order-card"><h3>Заказ #${o.id} (${o.created_at})</h3><p>Адрес: ${o.address}</p><p>Сумма: ${o.total_price} ₽</p><label>Статус: </label><select onchange="changeStatus(${o.id}, this.value)">${['Создан', 'Принят рестораном', 'Готовится', 'Передан курьеру', 'Доставляется', 'Доставлен', 'Отменен'].map(s => `<option value="${s}" ${o.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select></div>`;
+                });
+            });
+        }
+        function changeStatus(id, newStatus) {
+            fetch(`/admin/orders/${id}/status?new_status=${encodeURIComponent(newStatus)}`, { method: 'PUT', headers: authHeaders }).then(() => { alert('Статус обновлен!'); loadOrders(); });
+        }
+        loadOrders();
+    </script>
+</body>
+</html>

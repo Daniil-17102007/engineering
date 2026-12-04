@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>Доставка еды</title>
+    <style>
+        body { font-family: Arial, sans-serif; padding: 20px; background: #f8f9fa; }
+        .header { display: flex; justify-content: space-between; align-items: center; background: white; padding: 15px; border-radius: 8px; margin-bottom: 20px; }
+        .restaurant-card { background: white; padding: 15px; margin-bottom: 10px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
+        .btn { background: #28a745; color: white; padding: 8px 15px; text-decoration: none; border-radius: 4px; display: inline-block; margin-top: 10px; }
+        .nav-btn { background: #007bff; color: white; padding: 8px 15px; text-decoration: none; border-radius: 4px; margin-left: 10px; font-size: 14px; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>Доставка еды</h1>
+        <div>
+            {% if user %}
+                <span>Привет, <b>{{ user.username }}</b>!</span>
+                <a href="/cart-page" class="nav-btn">🛒 Корзина</a>
+                <a href="/orders-page" class="nav-btn" style="background: #17a2b8;">📋 Мои заказы</a>
+                <a href="/profile" class="nav-btn" style="background: #6c757d;">👤 Профиль</a>
+                <a href="/auth/logout" class="nav-btn" style="background: #dc3545;">Выйти</a>
+            {% else %}
+                <a href="/login-page" class="nav-btn">Войти / Регистрация</a>
+            {% endif %}
+        </div>
+    </div>
+    <div id="restaurants"></div>
+    <script>
+        fetch('/restaurants/').then(r => r.json()).then(data => {
+            const container = document.getElementById('restaurants');
+            data.forEach(r => {
+                container.innerHTML += `<div class="restaurant-card"><h3>${r.name}</h3><p>${r.cuisine} | ⭐ ${r.rating}</p><a href="/menu/${r.id}" class="btn">Посмотреть меню</a></div>`;
+            });
+        });
+    </script>
+</body>
+</html>

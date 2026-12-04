@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>Админ-панель</title>
+    <style>
+        body { font-family: Arial, sans-serif; padding: 20px; background-color: #f8f9fa; }
+        .box { background: white; padding: 20px; margin-bottom: 20px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); max-width: 600px; }
+        input, select { display: block; width: 100%; padding: 8px; margin-bottom: 10px; border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box; }
+        button { padding: 8px 15px; border: none; border-radius: 4px; cursor: pointer; color: white; background-color: #007bff; }
+        .btn-del { background-color: #dc3545; }
+        .btn-edit { background-color: #ffc107; color: black; }
+        .row { display: flex; justify-content: space-between; align-items: center; padding: 10px 0; border-bottom: 1px solid #eee; }
+        .admin-nav { margin-bottom: 20px; display: flex; gap: 10px; }
+        .admin-nav a { padding: 10px 15px; background: #17a2b8; color: white; text-decoration: none; border-radius: 5px; font-weight: bold; }
+    </style>
+</head>
+<body>
+    <a href="/" style="display:block; margin-bottom:20px;">← На главную</a>
+    <h1>Админ-панель</h1>
+
+    <div class="admin-nav">
+        <a href="/admin-orders-page">📦 Управление заказами</a>
+    </div>
+
+    <div class="box">
+        <h3>Добавить ресторан</h3>
+        <input type="text" id="r-name" placeholder="Название">
+        <input type="text" id="r-cuisine" placeholder="Кухня">
+        <input type="number" step="0.1" id="r-rating" placeholder="Рейтинг">
+        <button onclick="addRestaurant()">Создать ресторан</button>
+    </div>
+
+    <div class="box">
+        <h3>Добавить блюдо</h3>
+        <select id="d-rest-id"></select>
+        <input type="text" id="d-name" placeholder="Название блюда">
+        <input type="number" step="0.1" id="d-price" placeholder="Цена">
+        <input type="text" id="d-desc" placeholder="Описание">
+        <button onclick="addDish()">Создать блюдо</button>
+    </div>
+
+    <div class="box">
+        <h3>Рестораны и меню</h3>
+        <div id="admin-list"></div>
+    </div>
+
+    <script>
+        const authHeaders = { 'Authorization': 'Basic ' + btoa('admin:12345'), 'Content-Type': 'application/json' };
+
+        function loadAdminData() {
+            fetch('/admin/all-data', { headers: authHeaders }).then(res => res.json()).then(data => {
+                const select = document.getElementById('d-rest-id');
+                select.innerHTML = '<option value="">Выберите ресторан</option>';
+                const list = document.getElementById('admin-list');
+                list.innerHTML = '';
+                data.restaurants.forEach(r => {
+                    select.innerHTML += `<option value="${r.id}">${r.name}</option>`;
+                    let dishesHtml = '';
+                    data.dishes.filter(d => d.restaurant_id === r.id).forEach(d => {
+                        dishesHtml += `<div class="row" style="padding-left: 20px;"><span>🍔 ${d.name} (${d.price} ₽)</span><div><button class="btn-edit" onclick="editDish(${d.id}, '${d.name}', ${d.price}, '${d.description || ''}')">✎</button><button class="btn-del" onclick="deleteDish(${d.id})">✕</button></div></div>`;
+                    });
+                    list.innerHTML += `<div style="margin-bottom: 15px;"><div class="row" style="background: #f1f1f1; padding: 10px;"><span><b>🏢 ${r.name}</b> (${r.cuisine})</span></div>${dishesHtml || '<div class="row" style="padding-left:20px; color:gray;">Нет блюд</div>'}</div>`;
+                });
+            });
+        }
+
+        function addRestaurant() {
+            const name = document.getElementById('r-name').value;
+            const cuisine = document.getElementById('r-cuisine').value;
+            const rating = parseFloat(document.getElementById('r-rating').value);
+            fetch('/admin/restaurants/', { method: 'POST', headers: authHeaders, body: JSON.stringify({name, cuisine, rating}) }).then(() => { alert('Готово!'); location.reload(); });
+        }
+
+        function addDish() {
+            const restaurant_id = parseInt(document.getElementById('d-rest-id').value);
+            const name = document.getElementById('d-name').value;
+            const price = parseFloat(document.getElementById('d-price').value);
+            const description = document.getElementById('d-desc').value;
+            fetch('/admin/dishes/', { method: 'POST', headers: authHeaders, body: JSON.stringify({restaurant_id, name, price, description}) }).then(res => {
+                if (res.ok) { alert('Блюдо добавлено!'); document.getElementById('d-name').value = ''; document.getElementById('d-price').value = ''; document.getElementById('d-desc').value = ''; loadAdminData(); }
+            });
+        }
+
+        function editDish(id, oldName, oldPrice, oldDesc) {
+            const name = prompt('Название блюда:', oldName);
+            const price = prompt('Цена:', oldPrice);
+            const desc = prompt('Описание:', oldDesc);
+            const restId = prompt('ID Ресторана (не меняйте, если не нужно):', 1);
+            if (name && price) fetch(`/admin/dishes/${id}`, { method: 'PUT', headers: authHeaders, body: JSON.stringify({restaurant_id: parseInt(restId), name, price: parseFloat(price), description: desc}) }).then(() => location.reload());
+        }
+
+        function deleteDish(id) {
+            if (confirm('Удалить блюдо?')) fetch(`/admin/dishes/${id}`, { method: 'DELETE', headers: authHeaders }).then(() => location.reload());
+        }
+
+        loadAdminData();
+    </script>
+</body>
+</html>

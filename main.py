@@ -1,15 +1,35 @@
-from fastapi import FastAPI, HTTPException, Depends
+from fastapi import FastAPI, HTTPException, Depends, Request, status, Form
+from fastapi.templating import Jinja2Templates
+from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel
-from sqlalchemy import create_engine, Column, Integer, String, Float, ForeignKey
-from sqlalchemy.orm import declarative_base, sessionmaker, Session
+from sqlalchemy import create_engine, Column, Integer, String, Float, ForeignKey, DateTime
+from sqlalchemy.orm import declarative_base, sessionmaker, Session, relationship
+from datetime import datetime
+from passlib.context import CryptContext
 
-# --- 1. Настройка Базы Данных (SQLite) ---
+# --- 1. База Данных ---
 SQLALCHEMY_DATABASE_URL = "sqlite:///./food_delivery.db"
 engine = create_engine(SQLALCHEMY_DATABASE_URL, connect_args={"check_same_thread": False})
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
+pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
-# --- 2. Модели Базы Данных (Таблицы) ---
+class DBUser(Base):
+    __tablename__ = "users"
+    id = Column(Integer, primary_key=True, index=True)
+    username = Column(String, unique=True, index=True)
+    password_hash = Column(String)
+    addresses = relationship("DBAddress", back_populates="user")
+
+class DBAddress(Base):
+    __tablename__ = "addresses"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"))
+    title = Column(String)
+    full_address = Column(String)
+    user = relationship("DBUser", back_populates="addresses")
+
 class DBRestaurant(Base):
     __tablename__ = "restaurants"
     id = Column(Integer, primary_key=True, index=True)
@@ -28,51 +48,70 @@ class DBDish(Base):
 class DBOrder(Base):
     __tablename__ = "orders"
     id = Column(Integer, primary_key=True, index=True)
-    address_id = Column(Integer)
+    user_id = Column(Integer, ForeignKey("users.id"))
+    address_text = Column(String)
     status = Column(String, default="Создан")
     total_price = Column(Float)
+    created_at = Column(DateTime, default=datetime.now)
+    items = relationship("DBOrderItem", back_populates="order")
 
-# Создаем таблицы (вместо Alembic, чтобы быстро запустить)
+class DBOrderItem(Base):
+    __tablename__ = "order_items"
+    id = Column(Integer, primary_key=True, index=True)
+    order_id = Column(Integer, ForeignKey("orders.id"))
+    dish_name = Column(String)
+    quantity = Column(Integer)
+    price = Column(Float)
+    order = relationship("DBOrder", back_populates="items")
+
+class DBCartItem(Base):
+    __tablename__ = "cart_items"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"))
+    dish_id = Column(Integer, ForeignKey("dishes.id"))
+    quantity = Column(Integer, default=1)
+
 Base.metadata.create_all(bind=engine)
 
-# --- 3. Pydantic Схемы (DTO) ---
+# --- 2. Схемы Pydantic ---
 class RestaurantResponse(BaseModel):
-    id: int
-    name: str
-    cuisine: str
-    rating: float
+    id: int; name: str; cuisine: str; rating: float
     class Config: from_attributes = True
 
 class DishResponse(BaseModel):
-    id: int
-    restaurant_id: int
-    name: str
-    price: float
-    description: str | None = None
+    id: int; restaurant_id: int; name: str; price: float; description: str | None = None
     class Config: from_attributes = True
 
 class OrderCreateRequest(BaseModel):
-    address_id: int
+    address_text: str
 
-class OrderResponse(BaseModel):
-    id: int
-    status: str
-    total_price: float
-    address_id: int
-    class Config: from_attributes = True
+class RestaurantCreateRequest(BaseModel):
+    name: str; cuisine: str; rating: float
 
-# --- 4. Настройка FastAPI ---
-app = FastAPI(title="Food Delivery App API", version="1.0.0")
+class DishCreateRequest(BaseModel):
+    restaurant_id: int; name: str; price: float; description: str | None = None
+
+# --- 3. Настройка FastAPI ---
+app = FastAPI(title="Food Delivery App", version="1.0.0")
+templates = Jinja2Templates(directory="templates")
+security = HTTPBasic()
 
 def get_db():
     db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
+    try: yield db
+    finally: db.close()
 
-# --- 5. API Эндпоинты ---
+def verify_admin(credentials: HTTPBasicCredentials = Depends(security)):
+    if credentials.username != "admin" or credentials.password != "12345":
+        raise HTTPException(status_code=401, detail="Неверный логин или пароль", headers={"WWW-Authenticate": "Basic"})
+    return credentials.username
 
+def get_current_user(request: Request, db: Session = Depends(get_db)):
+    user_id = request.cookies.get("user_id")
+    if not user_id: return None
+    return db.query(DBUser).get(int(user_id))
+
+# --- 4. API Каталога ---
 @app.get("/restaurants/", response_model=list[RestaurantResponse], tags=["Каталог"])
 def get_restaurants(db: Session = Depends(get_db)):
     return db.query(DBRestaurant).all()
@@ -81,32 +120,176 @@ def get_restaurants(db: Session = Depends(get_db)):
 def get_menu(restaurant_id: int, db: Session = Depends(get_db)):
     return db.query(DBDish).filter(DBDish.restaurant_id == restaurant_id).all()
 
-@app.post("/orders/", response_model=OrderResponse, tags=["Заказы"])
-def create_order(order: OrderCreateRequest, db: Session = Depends(get_db)):
-    new_order = DBOrder(address_id=order.address_id, total_price=1500.0)
+# --- 5. API Корзины и Заказов ---
+@app.post("/cart/add/{dish_id}", tags=["Корзина"])
+def add_to_cart(dish_id: int, request: Request, db: Session = Depends(get_db)):
+    user = get_current_user(request, db)
+    if not user: raise HTTPException(401, "Войдите в аккаунт")
+    item = db.query(DBCartItem).filter(DBCartItem.dish_id == dish_id, DBCartItem.user_id == user.id).first()
+    if item: item.quantity += 1
+    else: db.add(DBCartItem(dish_id=dish_id, user_id=user.id, quantity=1))
+    db.commit(); return {"message": "OK"}
+
+@app.get("/cart/", tags=["Корзина"])
+def get_cart(request: Request, db: Session = Depends(get_db)):
+    user = get_current_user(request, db)
+    if not user: return []
+    items = db.query(DBCartItem).filter(DBCartItem.user_id == user.id).all()
+    result = []
+    for i in items:
+        dish = db.query(DBDish).get(i.dish_id)
+        if dish: result.append({"id": i.id, "dish_name": dish.name, "price": dish.price, "quantity": i.quantity, "total": dish.price * i.quantity})
+    return result
+
+@app.post("/cart/update/{item_id}", tags=["Корзина"])
+def update_cart(item_id: int, quantity: int, request: Request, db: Session = Depends(get_db)):
+    user = get_current_user(request, db)
+    if not user: raise HTTPException(401)
+    item = db.query(DBCartItem).filter(DBCartItem.id == item_id, DBCartItem.user_id == user.id).first()
+    if item:
+        if quantity <= 0: db.delete(item)
+        else: item.quantity = quantity
+        db.commit()
+    return {"message": "OK"}
+
+@app.post("/orders/", tags=["Заказы"])
+def create_order(order: OrderCreateRequest, request: Request, db: Session = Depends(get_db)):
+    user = get_current_user(request, db)
+    if not user: raise HTTPException(401, "Войдите в аккаунт")
+    cart_items = db.query(DBCartItem).filter(DBCartItem.user_id == user.id).all()
+    if not cart_items: raise HTTPException(400, "Корзина пуста")
+    total = 0
+    order_items = []
+    for ci in cart_items:
+        dish = db.query(DBDish).get(ci.dish_id)
+        total += dish.price * ci.quantity
+        order_items.append(DBOrderItem(dish_name=dish.name, quantity=ci.quantity, price=dish.price))
+    new_order = DBOrder(user_id=user.id, address_text=order.address_text, total_price=total, items=order_items)
     db.add(new_order)
+    db.query(DBCartItem).filter(DBCartItem.user_id == user.id).delete()
+    db.commit(); db.refresh(new_order)
+    return {"id": new_order.id}
+
+@app.get("/orders/", tags=["Заказы"])
+def get_orders(request: Request, db: Session = Depends(get_db)):
+    user = get_current_user(request, db)
+    if not user: return []
+    orders = db.query(DBOrder).filter(DBOrder.user_id == user.id).order_by(DBOrder.id.desc()).all()
+    return [{"id": o.id, "status": o.status, "total_price": o.total_price, "address": o.address_text, "created_at": o.created_at.strftime("%d.%m.%Y %H:%M"), "items": [{"name": i.dish_name, "quantity": i.quantity} for i in o.items]} for o in orders]
+
+# --- 6. Админка ---
+@app.post("/admin/restaurants/", tags=["Админ"], dependencies=[Depends(verify_admin)])
+def create_restaurant(data: RestaurantCreateRequest, db: Session = Depends(get_db)):
+    new_r = DBRestaurant(name=data.name, cuisine=data.cuisine, rating=data.rating)
+    db.add(new_r); db.commit(); db.refresh(new_r); return new_r
+
+@app.post("/admin/dishes/", tags=["Админ"], dependencies=[Depends(verify_admin)])
+def create_dish(data: DishCreateRequest, db: Session = Depends(get_db)):
+    new_d = DBDish(restaurant_id=data.restaurant_id, name=data.name, price=data.price, description=data.description)
+    db.add(new_d); db.commit(); db.refresh(new_d); return new_d
+
+@app.delete("/admin/dishes/{dish_id}", tags=["Админ"], dependencies=[Depends(verify_admin)])
+def delete_dish(dish_id: int, db: Session = Depends(get_db)):
+    db.query(DBCartItem).filter(DBCartItem.dish_id == dish_id).delete()
+    db.query(DBDish).filter(DBDish.id == dish_id).delete()
+    db.commit(); return {"message": "OK"}
+
+@app.put("/admin/orders/{order_id}/status", tags=["Админ"], dependencies=[Depends(verify_admin)])
+def update_order_status(order_id: int, new_status: str, db: Session = Depends(get_db)):
+    order = db.query(DBOrder).get(order_id)
+    if order: order.status = new_status; db.commit()
+    return {"message": "OK"}
+
+@app.get("/admin/all-data", tags=["Админ"], dependencies=[Depends(verify_admin)])
+def get_all_data(db: Session = Depends(get_db)):
+    return {"restaurants": db.query(DBRestaurant).all(), "dishes": db.query(DBDish).all()}
+
+@app.get("/admin/all-orders", tags=["Админ"], dependencies=[Depends(verify_admin)])
+def get_all_orders(db: Session = Depends(get_db)):
+    orders = db.query(DBOrder).order_by(DBOrder.id.desc()).all()
+    return [{"id": o.id, "status": o.status, "total_price": o.total_price, "address": o.address_text, "created_at": o.created_at.strftime("%d.%m.%Y %H:%M"), "items": [{"name": i.dish_name, "quantity": i.quantity} for i in o.items]} for o in orders]
+
+# --- 7. Авторизация ---
+@app.post("/auth/register", tags=["Авторизация"])
+def register(username: str = Form(...), password: str = Form(...), db: Session = Depends(get_db)):
+    if db.query(DBUser).filter(DBUser.username == username).first(): raise HTTPException(400, "Пользователь уже существует")
+    user = DBUser(username=username, password_hash=pwd_context.hash(password))
+    db.add(user); db.commit(); db.refresh(user)
+    return RedirectResponse(url="/login-page", status_code=303)
+
+@app.post("/auth/login", tags=["Авторизация"])
+def login(username: str = Form(...), password: str = Form(...), db: Session = Depends(get_db)):
+    user = db.query(DBUser).filter(DBUser.username == username).first()
+    if not user or not pwd_context.verify(password, user.password_hash): raise HTTPException(400, "Неверный логин или пароль")
+    response = RedirectResponse(url="/", status_code=303)
+    response.set_cookie(key="user_id", value=str(user.id), httponly=True)
+    return response
+
+@app.get("/auth/logout", tags=["Авторизация"])
+def logout():
+    response = RedirectResponse(url="/", status_code=303)
+    response.delete_cookie("user_id")
+    return response
+
+@app.post("/profile/add-address", tags=["Профиль"])
+def add_address(title: str = Form(...), full_address: str = Form(...), request: Request = None, db: Session = Depends(get_db)):
+    user = get_current_user(request, db)
+    if not user: raise HTTPException(401)
+    db.add(DBAddress(user_id=user.id, title=title, full_address=full_address))
     db.commit()
-    db.refresh(new_order)
-    return new_order
+    return RedirectResponse(url="/profile", status_code=303)
 
-@app.get("/", tags=["Корень"])
-def read_root():
-    return {"message": "Работает!"}
+# --- 8. UI ---
+@app.get("/", response_class=HTMLResponse)
+def home(request: Request, db: Session = Depends(get_db)):
+    return templates.TemplateResponse(request=request, name="index.html", context={"user": get_current_user(request, db)})
 
-# --- 6. Заполнение базы тестовыми данными при первом запуске ---
+@app.get("/menu/{restaurant_id}", response_class=HTMLResponse)
+def menu_page(request: Request, restaurant_id: int, db: Session = Depends(get_db)):
+    return templates.TemplateResponse(request=request, name="menu.html", context={"user": get_current_user(request, db), "restaurant_id": restaurant_id})
+
+@app.get("/cart-page", response_class=HTMLResponse)
+def cart_page(request: Request, db: Session = Depends(get_db)):
+    user = get_current_user(request, db)
+    if not user: return RedirectResponse(url="/login-page")
+    addresses = db.query(DBAddress).filter(DBAddress.user_id == user.id).all()
+    return templates.TemplateResponse(request=request, name="cart.html", context={"user": user, "addresses": addresses})
+
+@app.get("/orders-page", response_class=HTMLResponse)
+def orders_page(request: Request, db: Session = Depends(get_db)):
+    user = get_current_user(request, db)
+    if not user: return RedirectResponse(url="/login-page")
+    return templates.TemplateResponse(request=request, name="orders.html", context={"user": user})
+
+@app.get("/profile", response_class=HTMLResponse)
+def profile_page(request: Request, db: Session = Depends(get_db)):
+    user = get_current_user(request, db)
+    if not user: return RedirectResponse(url="/login-page")
+    addresses = db.query(DBAddress).filter(DBAddress.user_id == user.id).all()
+    return templates.TemplateResponse(request=request, name="profile.html", context={"user": user, "addresses": addresses})
+
+@app.get("/login-page", response_class=HTMLResponse)
+def login_page(request: Request):
+    return templates.TemplateResponse(request=request, name="login.html")
+
+@app.get("/admin", response_class=HTMLResponse)
+def admin_page(request: Request, credentials: HTTPBasicCredentials = Depends(security)):
+    verify_admin(credentials)
+    return templates.TemplateResponse(request=request, name="admin.html")
+
+@app.get("/admin-orders-page", response_class=HTMLResponse)
+def admin_orders_page(request: Request, credentials: HTTPBasicCredentials = Depends(security)):
+    verify_admin(credentials)
+    return templates.TemplateResponse(request=request, name="admin_orders.html")
+
+# --- 9. Данные ---
 @app.on_event("startup")
 def seed_data():
     db = SessionLocal()
     if db.query(DBRestaurant).count() == 0:
         r1 = DBRestaurant(name="Pizza Napoli", cuisine="Итальянская", rating=4.8)
         r2 = DBRestaurant(name="Sushi Time", cuisine="Японская", rating=4.5)
-        db.add_all([r1, r2])
-        db.commit()
-        db.refresh(r1)
-        db.refresh(r2)
-        
-        d1 = DBDish(restaurant_id=r1.id, name="Маргарита", price=650.0, description="Томаты, моцарелла")
-        d2 = DBDish(restaurant_id=r2.id, name="Филадельфия", price=890.0, description="Лосось, сыр")
-        db.add_all([d1, d2])
+        db.add_all([r1, r2]); db.commit(); db.refresh(r1); db.refresh(r2)
+        db.add_all([DBDish(restaurant_id=r1.id, name="Маргарита", price=650.0, description="Томаты, моцарелла"), DBDish(restaurant_id=r2.id, name="Филадельфия", price=890.0, description="Лосось, сыр")])
         db.commit()
     db.close()
