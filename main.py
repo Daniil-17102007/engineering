@@ -11,6 +11,13 @@ from passlib.context import CryptContext
 # Импорт твоих новых DTO
 from src.dtos.auth_dtos import UserRegisterRequest, UserLoginRequest, UserResponse
 
+from src.dtos.catalog_dtos import (
+    DishCreateRequest,
+    DishResponse,
+    RestaurantCreateRequest,
+    RestaurantResponse,
+)
+
 # --- 1. База Данных ---
 SQLALCHEMY_DATABASE_URL = "sqlite:///./food_delivery.db"
 engine = create_engine(SQLALCHEMY_DATABASE_URL, connect_args={"check_same_thread": False})
@@ -77,22 +84,8 @@ class DBCartItem(Base):
 Base.metadata.create_all(bind=engine)
 
 # --- 2. Схемы Pydantic ---
-class RestaurantResponse(BaseModel):
-    id: int; name: str; cuisine: str; rating: float
-    class Config: from_attributes = True
-
-class DishResponse(BaseModel):
-    id: int; restaurant_id: int; name: str; price: float; description: str | None = None
-    class Config: from_attributes = True
-
 class OrderCreateRequest(BaseModel):
     address_text: str
-
-class RestaurantCreateRequest(BaseModel):
-    name: str; cuisine: str; rating: float
-
-class DishCreateRequest(BaseModel):
-    restaurant_id: int; name: str; price: float; description: str | None = None
 
 # --- 3. Настройка FastAPI и Теги ---
 tags_metadata = [
@@ -135,12 +128,27 @@ def get_current_user(request: Request, db: Session = Depends(get_db)):
     return db.query(DBUser).get(int(user_id))
 
 # --- 4. API Каталога ---
-@app.get("/restaurants/", response_model=list[RestaurantResponse], tags=["Каталог"])
+CATALOG_NOT_FOUND = {404: {"description": "Ресторан не найден"}}
+ADMIN_BAD_DATA = {400: {"description": "Некорректные данные"}}
+
+
+@app.get(
+    "/restaurants/", response_model=list[RestaurantResponse], tags=["Каталог"],
+    summary="Список ресторанов", responses=CATALOG_NOT_FOUND,
+)
 def get_restaurants(db: Session = Depends(get_db)):
+    """Получить все рестораны. Пустой каталог возвращается как пустой список."""
     return db.query(DBRestaurant).all()
 
-@app.get("/restaurants/{restaurant_id}/menu", response_model=list[DishResponse], tags=["Каталог"])
+
+@app.get(
+    "/restaurants/{restaurant_id}/menu", response_model=list[DishResponse], tags=["Каталог"],
+    summary="Меню ресторана", responses=CATALOG_NOT_FOUND,
+)
 def get_menu(restaurant_id: int, db: Session = Depends(get_db)):
+    """Получить блюда выбранного ресторана или 404, если ресторан не существует."""
+    if db.get(DBRestaurant, restaurant_id) is None:
+        raise HTTPException(status_code=404, detail="Ресторан не найден")
     return db.query(DBDish).filter(DBDish.restaurant_id == restaurant_id).all()
 
 # --- 5. API Корзины и Заказов ---
@@ -201,38 +209,66 @@ def get_orders(request: Request, db: Session = Depends(get_db)):
     return [{"id": o.id, "status": o.status, "total_price": o.total_price, "address": o.address_text, "created_at": o.created_at.strftime("%d.%m.%Y %H:%M"), "items": [{"name": i.dish_name, "quantity": i.quantity} for i in o.items]} for o in orders]
 
 # --- 6. Админка ---
-@app.post("/admin/restaurants/", tags=["Админ"], dependencies=[Depends(verify_admin)])
+@app.post(
+    "/admin/restaurants/", response_model=RestaurantResponse, tags=["Админ"], dependencies=[Depends(verify_admin)],
+    summary="Создать ресторан", responses=ADMIN_BAD_DATA,
+)
 def create_restaurant(data: RestaurantCreateRequest, db: Session = Depends(get_db)):
+    """Добавить ресторан и вернуть его данные с присвоенным ID."""
     new_r = DBRestaurant(name=data.name, cuisine=data.cuisine, rating=data.rating)
     db.add(new_r); db.commit(); db.refresh(new_r); return new_r
 
-@app.put("/admin/restaurants/{restaurant_id}", tags=["Админ"], dependencies=[Depends(verify_admin)])
+@app.put(
+    "/admin/restaurants/{restaurant_id}", response_model=RestaurantResponse, tags=["Админ"], dependencies=[Depends(verify_admin)],
+    summary="Изменить ресторан", responses={**ADMIN_BAD_DATA, 404: {"description": "Ресторан не найден"}},
+)
 def update_restaurant(restaurant_id: int, data: RestaurantCreateRequest, db: Session = Depends(get_db)):
+    """Обновить название, кухню и рейтинг выбранного ресторана."""
     r = db.query(DBRestaurant).get(restaurant_id)
     if not r: raise HTTPException(404)
     r.name = data.name; r.cuisine = data.cuisine; r.rating = data.rating
     db.commit(); return r
 
-@app.delete("/admin/restaurants/{restaurant_id}", tags=["Админ"], dependencies=[Depends(verify_admin)])
+@app.delete(
+    "/admin/restaurants/{restaurant_id}", tags=["Админ"], dependencies=[Depends(verify_admin)],
+    summary="Удалить ресторан", responses=ADMIN_BAD_DATA,
+)
 def delete_restaurant(restaurant_id: int, db: Session = Depends(get_db)):
+    """Удалить ресторан и его меню."""
     db.query(DBDish).filter(DBDish.restaurant_id == restaurant_id).delete()
     db.query(DBRestaurant).filter(DBRestaurant.id == restaurant_id).delete()
     db.commit(); return {"message": "OK"}
 
-@app.post("/admin/dishes/", tags=["Админ"], dependencies=[Depends(verify_admin)])
+@app.post(
+    "/admin/dishes/", response_model=DishResponse, tags=["Админ"], dependencies=[Depends(verify_admin)],
+    summary="Добавить блюдо", responses=ADMIN_BAD_DATA,
+)
 def create_dish(data: DishCreateRequest, db: Session = Depends(get_db)):
+    """Создать блюдо в меню существующего ресторана."""
+    if db.get(DBRestaurant, data.restaurant_id) is None:
+        raise HTTPException(status_code=400, detail="Указан неизвестный ресторан")
     new_d = DBDish(restaurant_id=data.restaurant_id, name=data.name, price=data.price, description=data.description)
     db.add(new_d); db.commit(); db.refresh(new_d); return new_d
 
-@app.put("/admin/dishes/{dish_id}", tags=["Админ"], dependencies=[Depends(verify_admin)])
+@app.put(
+    "/admin/dishes/{dish_id}", response_model=DishResponse, tags=["Админ"], dependencies=[Depends(verify_admin)],
+    summary="Изменить блюдо", responses={**ADMIN_BAD_DATA, 404: {"description": "Блюдо не найдено"}},
+)
 def update_dish(dish_id: int, data: DishCreateRequest, db: Session = Depends(get_db)):
+    """Обновить сведения о блюде и привязку к ресторану."""
     d = db.query(DBDish).get(dish_id)
     if not d: raise HTTPException(404)
+    if db.get(DBRestaurant, data.restaurant_id) is None:
+        raise HTTPException(status_code=400, detail="Указан неизвестный ресторан")
     d.name = data.name; d.price = data.price; d.description = data.description; d.restaurant_id = data.restaurant_id
     db.commit(); return d
 
-@app.delete("/admin/dishes/{dish_id}", tags=["Админ"], dependencies=[Depends(verify_admin)])
+@app.delete(
+    "/admin/dishes/{dish_id}", tags=["Админ"], dependencies=[Depends(verify_admin)],
+    summary="Удалить блюдо", responses=ADMIN_BAD_DATA,
+)
 def delete_dish(dish_id: int, db: Session = Depends(get_db)):
+    """Удалить блюдо из меню и позиций корзины."""
     db.query(DBCartItem).filter(DBCartItem.dish_id == dish_id).delete()
     db.query(DBDish).filter(DBDish.id == dish_id).delete()
     db.commit(); return {"message": "OK"}
